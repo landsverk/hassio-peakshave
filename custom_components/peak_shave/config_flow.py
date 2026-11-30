@@ -20,6 +20,15 @@ from .const import (
     CONF_DEVICE_NAME,
     CONF_DEVICE_TYPE,
     CONF_DEVICES,
+    CONF_CIRCUITS,
+    CONF_CIRCUIT_ID,
+    CONF_CIRCUIT_NAME,
+    CONF_CIRCUIT_AMPS,
+    CONF_CIRCUIT_VOLTAGE,
+    CONF_CIRCUIT_PHASES,
+    CONF_CIRCUIT_SENSORS,
+    CONF_CIRCUIT_DEVICES,
+    CONF_CIRCUIT_SENSOR_MODE,
     CONF_ENABLED,
     CONF_ESTIMATED_POWER,
     CONF_EV_CURRENT_ENTITY,
@@ -49,6 +58,11 @@ from .const import (
     CONF_WATER_HEATER_ENTITY,
     CONF_WATER_TEMP_SENSOR,
     DEFAULT_CLIMATE_ACTION,
+    DEFAULT_CIRCUIT_VOLTAGE,
+    DEFAULT_CIRCUIT_PHASES,
+    SENSOR_MODE_AUTO,
+    SENSOR_MODE_CURRENT,
+    SENSOR_MODE_POWER,
     DEFAULT_CLIMATE_COOLDOWN,
     DEFAULT_CLIMATE_MAX_TEMP,
     DEFAULT_CLIMATE_MIN_TEMP,
@@ -195,7 +209,9 @@ class PeakShaveOptionsFlowHandler(config_entries.OptionsFlow):
             self._options[CONF_DEVICES] = list(
                 config_entry.data.get(CONF_DEVICES, [])
             )
+        self._options.setdefault(CONF_CIRCUITS, list(config_entry.data.get(CONF_CIRCUITS, [])))
         self._selected_device_id: Optional[str] = None
+        self._selected_circuit_id: Optional[str] = None
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
@@ -204,7 +220,10 @@ class PeakShaveOptionsFlowHandler(config_entries.OptionsFlow):
         if user_input is not None:
             action = user_input.get("action")
             if action:
-                if action.startswith("edit_"):
+                if action.startswith("edit_circuit_"):
+                    self._selected_circuit_id = action[len("edit_circuit_"):]
+                    return await self.async_step_edit_circuit()
+                elif action.startswith("edit_"):
                     self._selected_device_id = action[5:]
                     return await self.async_step_device_menu()
                 elif action == "add_water_heater":
@@ -215,6 +234,8 @@ class PeakShaveOptionsFlowHandler(config_entries.OptionsFlow):
                     return await self.async_step_add_ev()
                 elif action == "add_switch":
                     return await self.async_step_add_switch()
+                elif action == "add_circuit":
+                    return await self.async_step_add_circuit()
                 elif action == "general":
                     return await self.async_step_general()
 
@@ -245,6 +266,22 @@ class PeakShaveOptionsFlowHandler(config_entries.OptionsFlow):
             options.append(selector.SelectOptionDict(value=f"edit_{dev_id}", label=label))
 
         # Add device choices
+        for circuit in self._options.get(CONF_CIRCUITS, []):
+            options.append(
+                selector.SelectOptionDict(
+                    value=f"edit_circuit_{circuit.get(CONF_CIRCUIT_ID, '')}",
+                    label=(
+                        f"🛡️ {circuit.get(CONF_CIRCUIT_NAME, 'Circuit')} "
+                        f"({circuit.get(CONF_CIRCUIT_AMPS, 16)} A) — Edit / Delete"
+                    ),
+                )
+            )
+        options.append(
+            selector.SelectOptionDict(
+                value="add_circuit",
+                label="➕ Add virtual breaker / circuit",
+            )
+        )
         options.append(
             selector.SelectOptionDict(
                 value="add_water_heater",
@@ -293,43 +330,179 @@ class PeakShaveOptionsFlowHandler(config_entries.OptionsFlow):
             description_placeholders={"count": str(len(devices))},
         )
 
-    async def async_step_device_menu(
+    async def async_step_add_circuit(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> FlowResult:
-        """Choose between editing and deleting the selected device."""
-        dev = next(
-            (d for d in self._options.get(CONF_DEVICES, []) if d.get(CONF_DEVICE_ID) == self._selected_device_id),
-            None,
-        )
-        if dev is None:
-            return await self.async_step_init()
-        return self.async_show_menu(
-            step_id="device_menu",
-            menu_options={
-                "edit_device": "Endre innstillinger / Edit",
-                "delete_device": "Slett enhet / Delete",
-                "init": "Tilbake / Back",
-            },
-            description_placeholders={"device_name": dev.get(CONF_DEVICE_NAME, "")},
+        """Create a virtual breaker and assign sensors and controllable loads."""
+        if user_input is not None:
+            circuit = {
+                CONF_CIRCUIT_ID: f"circuit_{uuid.uuid4().hex[:6]}",
+                CONF_CIRCUIT_NAME: user_input[CONF_CIRCUIT_NAME],
+                CONF_CIRCUIT_AMPS: user_input[CONF_CIRCUIT_AMPS],
+                CONF_CIRCUIT_VOLTAGE: user_input[CONF_CIRCUIT_VOLTAGE],
+                CONF_CIRCUIT_PHASES: int(user_input[CONF_CIRCUIT_PHASES]),
+                CONF_CIRCUIT_SENSOR_MODE: user_input.get(
+                    CONF_CIRCUIT_SENSOR_MODE, SENSOR_MODE_AUTO
+                ),
+                CONF_CIRCUIT_SENSORS: user_input.get(CONF_CIRCUIT_SENSORS, []),
+                CONF_CIRCUIT_DEVICES: user_input.get(CONF_CIRCUIT_DEVICES, []),
+            }
+            self._options.setdefault(CONF_CIRCUITS, []).append(circuit)
+            return self.async_create_entry(title="", data=self._options)
+
+        device_options = [
+            selector.SelectOptionDict(
+                value=d.get(CONF_DEVICE_ID, ""),
+                label=d.get(CONF_DEVICE_NAME, d.get(CONF_DEVICE_ID, "")),
+            )
+            for d in self._options.get(CONF_DEVICES, [])
+        ]
+        return self.async_show_form(
+            step_id="add_circuit",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CIRCUIT_NAME, default="Main floor circuit"): selector.TextSelector(),
+                    vol.Required(CONF_CIRCUIT_AMPS, default=16): selector.NumberSelector(
+                        selector.NumberSelectorConfig(min=1, max=200, step=1, unit_of_measurement="A", mode=selector.NumberSelectorMode.BOX)
+                    ),
+                    vol.Required(CONF_CIRCUIT_VOLTAGE, default=DEFAULT_CIRCUIT_VOLTAGE): selector.NumberSelector(
+                        selector.NumberSelectorConfig(min=100, max=500, step=1, unit_of_measurement="V", mode=selector.NumberSelectorMode.BOX)
+                    ),
+                    vol.Required(CONF_CIRCUIT_PHASES, default=str(DEFAULT_CIRCUIT_PHASES)): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value="1", label="1 phase"),
+                                selector.SelectOptionDict(value="3", label="3 phases"),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_CIRCUIT_SENSOR_MODE, default=SENSOR_MODE_AUTO
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(
+                                    value=SENSOR_MODE_AUTO,
+                                    label="Automatic (use sensor unit)",
+                                ),
+                                selector.SelectOptionDict(
+                                    value=SENSOR_MODE_CURRENT, label="Current (A)"
+                                ),
+                                selector.SelectOptionDict(
+                                    value=SENSOR_MODE_POWER, label="Power (W/kW)"
+                                ),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(CONF_CIRCUIT_SENSORS, default=[]): selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain="sensor", multiple=True)
+                    ),
+                    vol.Optional(CONF_CIRCUIT_DEVICES, default=[]): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=device_options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN)
+                    ),
+                }
+            ),
         )
 
-    async def async_step_delete_device(
+    async def async_step_edit_circuit(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> FlowResult:
-        """Confirm and delete the selected device."""
-        devices = list(self._options.get(CONF_DEVICES, []))
-        dev = next((d for d in devices if d.get(CONF_DEVICE_ID) == self._selected_device_id), None)
-        if dev is None:
+        """Edit or delete a virtual breaker."""
+        circuits = list(self._options.get(CONF_CIRCUITS, []))
+        circuit = next(
+            (item for item in circuits if item.get(CONF_CIRCUIT_ID) == self._selected_circuit_id),
+            None,
+        )
+        if circuit is None:
             return await self.async_step_init()
         if user_input is not None:
-            self._options[CONF_DEVICES] = [
-                d for d in devices if d.get(CONF_DEVICE_ID) != self._selected_device_id
-            ]
+            if user_input.get("delete_circuit"):
+                self._options[CONF_CIRCUITS] = [
+                    item for item in circuits
+                    if item.get(CONF_CIRCUIT_ID) != self._selected_circuit_id
+                ]
+            else:
+                updated = dict(circuit)
+                updated.update(
+                    {
+                        CONF_CIRCUIT_NAME: user_input[CONF_CIRCUIT_NAME],
+                        CONF_CIRCUIT_AMPS: user_input[CONF_CIRCUIT_AMPS],
+                        CONF_CIRCUIT_VOLTAGE: user_input[CONF_CIRCUIT_VOLTAGE],
+                        CONF_CIRCUIT_PHASES: int(user_input[CONF_CIRCUIT_PHASES]),
+                        CONF_CIRCUIT_SENSOR_MODE: user_input.get(
+                            CONF_CIRCUIT_SENSOR_MODE,
+                            circuit.get(CONF_CIRCUIT_SENSOR_MODE, SENSOR_MODE_AUTO),
+                        ),
+                        CONF_CIRCUIT_SENSORS: user_input.get(CONF_CIRCUIT_SENSORS, []),
+                        CONF_CIRCUIT_DEVICES: user_input.get(CONF_CIRCUIT_DEVICES, []),
+                    }
+                )
+                self._options[CONF_CIRCUITS] = [
+                    updated if item.get(CONF_CIRCUIT_ID) == self._selected_circuit_id else item
+                    for item in circuits
+                ]
             return self.async_create_entry(title="", data=self._options)
+
+        device_options = [
+            selector.SelectOptionDict(
+                value=d.get(CONF_DEVICE_ID, ""),
+                label=d.get(CONF_DEVICE_NAME, d.get(CONF_DEVICE_ID, "")),
+            )
+            for d in self._options.get(CONF_DEVICES, [])
+        ]
         return self.async_show_form(
-            step_id="delete_device",
-            data_schema=vol.Schema({}),
-            description_placeholders={"device_name": dev.get(CONF_DEVICE_NAME, "")},
+            step_id="edit_circuit",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CIRCUIT_NAME, default=circuit.get(CONF_CIRCUIT_NAME, "")): selector.TextSelector(),
+                    vol.Required(CONF_CIRCUIT_AMPS, default=circuit.get(CONF_CIRCUIT_AMPS, 16)): selector.NumberSelector(
+                        selector.NumberSelectorConfig(min=1, max=200, step=1, unit_of_measurement="A", mode=selector.NumberSelectorMode.BOX)
+                    ),
+                    vol.Required(CONF_CIRCUIT_VOLTAGE, default=circuit.get(CONF_CIRCUIT_VOLTAGE, DEFAULT_CIRCUIT_VOLTAGE)): selector.NumberSelector(
+                        selector.NumberSelectorConfig(min=100, max=500, step=1, unit_of_measurement="V", mode=selector.NumberSelectorMode.BOX)
+                    ),
+                    vol.Required(CONF_CIRCUIT_PHASES, default=str(circuit.get(CONF_CIRCUIT_PHASES, DEFAULT_CIRCUIT_PHASES))): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value="1", label="1 phase"),
+                                selector.SelectOptionDict(value="3", label="3 phases"),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_CIRCUIT_SENSOR_MODE,
+                        default=circuit.get(
+                            CONF_CIRCUIT_SENSOR_MODE, SENSOR_MODE_AUTO
+                        ),
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(
+                                    value=SENSOR_MODE_AUTO,
+                                    label="Automatic (use sensor unit)",
+                                ),
+                                selector.SelectOptionDict(
+                                    value=SENSOR_MODE_CURRENT, label="Current (A)"
+                                ),
+                                selector.SelectOptionDict(
+                                    value=SENSOR_MODE_POWER, label="Power (W/kW)"
+                                ),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(CONF_CIRCUIT_SENSORS, default=circuit.get(CONF_CIRCUIT_SENSORS, [])): selector.EntitySelector(
+                        selector.EntitySelectorConfig(domain="sensor", multiple=True)
+                    ),
+                    vol.Optional(CONF_CIRCUIT_DEVICES, default=circuit.get(CONF_CIRCUIT_DEVICES, [])): selector.SelectSelector(
+                        selector.SelectSelectorConfig(options=device_options, multiple=True, mode=selector.SelectSelectorMode.DROPDOWN)
+                    ),
+                    vol.Optional("delete_circuit", default=False): selector.BooleanSelector(),
+                }
+            ),
         )
 
     async def async_step_edit_device(

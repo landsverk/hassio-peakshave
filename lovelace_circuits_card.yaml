@@ -1,0 +1,97 @@
+# Virtual circuit / breaker overview.
+#
+# Requires the HACS custom cards:
+#   - auto-entities
+#   - button-card
+#
+# The card discovers all Peak Shaving circuit load sensors automatically, so
+# circuits can be added or renamed without editing this dashboard card.
+type: vertical-stack
+title: ⚡ Virtual breakers
+cards:
+  - type: entities
+    title: Circuit protection
+    show_header_toggle: false
+    entities:
+      - entity: sensor.peak_shaving_nettleie_status
+        name: Peak Shaving status
+      - entity: sensor.peak_shaving_nettleie_active_shed_devices
+        name: Loads currently limited
+        icon: mdi:power-plug-off
+
+  - type: custom:auto-entities
+    card:
+      type: grid
+      columns: 1
+      square: false
+    card_param: cards
+    filter:
+      include:
+        - integration: peak_shave
+          attributes:
+            limit_kw: "> 0"
+          options:
+            type: custom:button-card
+            entity: this.entity_id
+            show_icon: true
+            show_state: false
+            name: |
+              [[[ return entity.attributes.friendly_name || entity.entity_id; ]]]
+            icon: |
+              [[[ 
+                const load = Number(entity.state);
+                const limit = Number(entity.attributes.limit_kw);
+                return load >= limit ? 'mdi:alert-octagon' :
+                  load >= limit * 0.9 ? 'mdi:alert' : 'mdi:shield-check';
+              ]]]
+            state_display: |
+              [[[
+                const load = Number(entity.state);
+                const limit = Number(entity.attributes.limit_kw);
+                const percent = limit > 0 ? Math.round(load / limit * 100) : 0;
+                return `${load.toFixed(2)} kW used of ${limit.toFixed(2)} kW max (${percent}%)`;
+              ]]]
+            styles:
+              card:
+                - padding: 14px
+                - border-radius: 12px
+                - text-align: left
+                - background: |
+                    [[[
+                      const load = Number(entity.state);
+                      const limit = Number(entity.attributes.limit_kw);
+                      if (load >= limit) return 'rgba(220, 40, 40, 0.25)';
+                      if (load >= limit * 0.9) return 'rgba(240, 170, 20, 0.25)';
+                      return 'rgba(40, 170, 80, 0.18)';
+                    ]]]
+              grid:
+                - grid-template-areas: '"i n" "i s"'
+                - grid-template-columns: 42px 1fr
+              icon:
+                - width: 30px
+                - color: |
+                    [[[
+                      const load = Number(entity.state);
+                      const limit = Number(entity.attributes.limit_kw);
+                      return load >= limit ? '#e53935' :
+                        load >= limit * 0.9 ? '#f9a825' : '#43a047';
+                    ]]]
+              name:
+                - justify-self: start
+                - font-weight: bold
+              state:
+                - justify-self: start
+                - font-size: 13px
+                - opacity: 0.85
+    sort:
+      method: state
+      numeric: true
+      reverse: true
+
+  - type: markdown
+    content: >-
+      **Circuit thresholds:** green below 90% · yellow at 90–99% · red at or
+      above the configured breaker limit.
+
+      Tap a circuit above to see its configured amperage, phases, sensors,
+      assigned loads, and available headroom.

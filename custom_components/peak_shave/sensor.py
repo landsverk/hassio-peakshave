@@ -34,6 +34,7 @@ from .devices import (
     SwitchDevice,
     WaterHeaterDevice,
 )
+from .circuits import VirtualCircuit
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +79,11 @@ async def async_setup_entry(
                         new_entities.append(PeakShaveDeviceEVSocSensor(coordinator, dev))
                 elif isinstance(dev, ClimateDevice):
                     new_entities.append(PeakShaveDeviceClimateTempSensor(coordinator, dev))
+        for circuit in coordinator.engine.get_circuits():
+            circuit_key = f"circuit_{circuit.circuit_id}"
+            if circuit_key not in known_devices:
+                known_devices.add(circuit_key)
+                new_entities.append(PeakShaveCircuitPowerSensor(coordinator, circuit))
 
         if new_entities:
             async_add_entities(new_entities)
@@ -157,7 +163,58 @@ class PeakShaveStatusSensor(PeakShaveHubSensor):
                 {**d.to_dict(), "led": self.coordinator.engine.device_led(d)}
                 for d in self.coordinator.engine.get_devices()
             ],
+            "virtual_circuits": [
+                circuit.to_dict() for circuit in self.coordinator.engine.get_circuits()
+            ],
         }
+
+
+class PeakShaveCircuitPowerSensor(
+    CoordinatorEntity[PeakShaveCoordinator], SensorEntity
+):
+    """Measured load and breaker limit for a virtual circuit."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self, coordinator: PeakShaveCoordinator, circuit: VirtualCircuit
+    ) -> None:
+        super().__init__(coordinator)
+        self.circuit_id = circuit.circuit_id
+        self._attr_name = f"{circuit.name} Load"
+        self._attr_unique_id = (
+            f"{coordinator.entry.entry_id}_{circuit.circuit_id}_power"
+        )
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{coordinator.entry.entry_id}_{circuit.circuit_id}")},
+            name=circuit.name,
+            manufacturer="Peak Shaver",
+            model="Virtual Breaker",
+            via_device=(DOMAIN, f"{coordinator.entry.entry_id}_hub"),
+        )
+
+    def _get_circuit(self) -> Optional[VirtualCircuit]:
+        return next(
+            (
+                circuit
+                for circuit in self.coordinator.engine.get_circuits()
+                if circuit.circuit_id == self.circuit_id
+            ),
+            None,
+        )
+
+    @property
+    def native_value(self) -> Optional[float]:
+        circuit = self._get_circuit()
+        return circuit.current_power_kw if circuit else None
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        circuit = self._get_circuit()
+        return circuit.to_dict() if circuit else {}
 
 
 class PeakShaveGridPowerSensor(PeakShaveHubSensor):
