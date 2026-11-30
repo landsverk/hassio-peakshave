@@ -41,7 +41,7 @@ class PeakShaveStorage:
         devices: List[Dict[str, Any]],
         extra_meta: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Persist devices and settings to .storage/peak_shave_persistent_backup."""
+        """Persist devices, circuits, and settings to the backup store."""
         try:
             payload: Dict[str, Any] = {
                 "devices": devices,

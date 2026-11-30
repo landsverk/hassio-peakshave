@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     CONF_DEVICES,
+    CONF_CIRCUITS,
     CONF_ENABLED,
     CONF_GRID_ENERGY_SENSOR,
     CONF_GRID_POWER_SENSOR,
@@ -38,6 +39,7 @@ from .devices import (
     create_device_from_config,
 )
 from .engine import EngineMetrics, PeakShavingEngine
+from .circuits import VirtualCircuit
 from .storage import PeakShaveStorage
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +63,10 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
         self.entry = entry
         self._unsub_trackers: List[Any] = []
 
+        # Persistent storage — survives ConfigEntry deletion/reinstall.
+        # Initialized here; populated asynchronously via async_initialize_storage().
+        self._storage = PeakShaveStorage(hass)
+
         # Get combined options and data
         cfg = {**entry.data, **entry.options}
         self.grid_power_sensor: str = cfg[CONF_GRID_POWER_SENSOR]
@@ -83,8 +89,9 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
         if preset_key in TARIFF_PRESETS:
             self.engine.tier_name = TARIFF_PRESETS[preset_key]["name"]
 
-        # Instantiate devices
+        # Instantiate devices from ConfigEntry (may be replaced in async_initialize_storage)
         self._reload_devices(cfg.get(CONF_DEVICES, []))
+        self._reload_circuits(cfg.get(CONF_CIRCUITS, []))
 
         super().__init__(
             hass,
@@ -92,6 +99,46 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
             name=DOMAIN,
             update_interval=timedelta(seconds=DEFAULT_EVALUATION_INTERVAL),
         )
+
+    async def async_initialize_storage(self) -> None:
+        """Load persistent backup and restore devices if ConfigEntry has none.
+
+        Call this once after __init__ but before async_config_entry_first_refresh.
+        The persistent backup file lives at .storage/peak_shave_persistent_backup and
+        is intentionally outside the ConfigEntry lifecycle so devices survive a
+        delete-and-reinstall of the integration.
+
+        Merge strategy:
+          - If the ConfigEntry already has devices → it is authoritative; just mirror
+            the current device list into the backup so it stays up-to-date.
+          - If the ConfigEntry has NO devices but the backup has some → restore from
+            backup and update the ConfigEntry so HA's entity registry also rebuilds.
+        """
+        stored = await self._storage.async_load()
+        stored_devices: List[Dict[str, Any]] = stored.get("devices", [])
+        stored_circuits: List[Dict[str, Any]] = stored.get("circuits", [])
+        cfg_devices: List[Dict[str, Any]] = list(
+            self.entry.options.get(CONF_DEVICES, self.entry.data.get(CONF_DEVICES, []))
+        )
+
+        if not cfg_devices and (stored_devices or stored_circuits):
+            # ConfigEntry is empty (fresh install / re-install) — restore from backup
+            _LOGGER.info(
+                "Restoring %d device(s) from persistent backup after reinstall",
+                len(stored_devices),
+            )
+            options = dict(self.entry.options or self.entry.data)
+            options[CONF_DEVICES] = stored_devices
+            options[CONF_CIRCUITS] = stored_circuits
+            self.hass.config_entries.async_update_entry(self.entry, options=options)
+            self._reload_devices(stored_devices)
+            self._reload_circuits(stored_circuits)
+        else:
+            # ConfigEntry is authoritative — keep backup in sync
+            if cfg_devices:
+                await self._storage.async_save(
+                    cfg_devices, {CONF_CIRCUITS: self._get_circuit_configs()}
+                )
 
     def _reload_devices(self, raw_device_configs: List[Dict[str, Any]]) -> None:
         """Instantiate and register device controllers."""
@@ -104,8 +151,32 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
             except Exception as ex:
                 _LOGGER.error("Failed to load device config %s: %s", dev_cfg, ex)
 
+    def _reload_circuits(self, raw_configs: List[Dict[str, Any]]) -> None:
+        """Load virtual breaker definitions."""
+        self.engine.set_circuits([VirtualCircuit(config) for config in raw_configs])
+
+    def _get_circuit_configs(self) -> List[Dict[str, Any]]:
+        """Return circuit configurations without live state."""
+        return [
+            {
+                "id": circuit.circuit_id,
+                "name": circuit.name,
+                "breaker_amps": circuit.breaker_amps,
+                "voltage": circuit.voltage,
+                "phases": circuit.phases,
+                "sensors": circuit.sensors,
+                "device_ids": circuit.device_ids,
+                "sensor_mode": circuit.sensor_mode,
+            }
+            for circuit in self.engine.get_circuits()
+        ]
+
     def update_config(self) -> None:
-        """Update coordinator when options flow or controls change."""
+        """Update coordinator when options flow or controls change.
+
+        Called synchronously from the options-update listener.  Any device list
+        change is mirrored to persistent storage (fire-and-forget coroutine).
+        """
         cfg = {**self.entry.data, **self.entry.options}
         self.grid_power_sensor = cfg[CONF_GRID_POWER_SENSOR]
         self.grid_energy_sensor = cfg.get(CONF_GRID_ENERGY_SENSOR)
@@ -124,7 +195,14 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
         if preset_key in TARIFF_PRESETS:
             self.engine.tier_name = TARIFF_PRESETS[preset_key]["name"]
 
-        self._reload_devices(cfg.get(CONF_DEVICES, []))
+        devices = cfg.get(CONF_DEVICES, [])
+        self._reload_devices(devices)
+        self._reload_circuits(cfg.get(CONF_CIRCUITS, []))
+
+        # Mirror device list to persistent storage (non-blocking)
+        self.hass.async_create_task(
+            self._storage.async_save(devices, {CONF_CIRCUITS: self._get_circuit_configs()})
+        )
 
     def _read_power_sensor_kw(self, entity_id: str) -> Optional[float]:
         """Read a power sensor, auto-converting Watts to kW if necessary."""
@@ -154,6 +232,25 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
         if unit.lower() == "wh":
             return val / 1000.0
         return val
+
+    def _read_circuit_sensor_kw(
+        self, entity_id: str, circuit: VirtualCircuit
+    ) -> Optional[float]:
+        """Read a circuit power sensor or convert a circuit current sensor."""
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return None
+        value = _parse_float(state.state)
+        if value is None:
+            return None
+        unit = state.attributes.get("unit_of_measurement", "").strip().lower()
+        if circuit.sensor_mode == "current" or (
+            circuit.sensor_mode == "auto" and unit in ("a", "amp", "amps")
+        ):
+            return value * circuit.voltage * circuit.phases / 1000.0
+        if unit in ("w", "va", "var"):
+            return value / 1000.0
+        return value
 
     def _update_device_states(self) -> None:
         """Sync Home Assistant entity states into device controller models."""
@@ -244,12 +341,23 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
         # 3. Synchronize device states
         self._update_device_states()
 
+        circuit_power_kw: Dict[str, float] = {}
+        for circuit in self.engine.get_circuits():
+            readings = [
+                self._read_circuit_sensor_kw(sensor_id, circuit)
+                for sensor_id in circuit.sensors
+            ]
+            circuit_power_kw[circuit.circuit_id] = sum(
+                reading for reading in readings if reading is not None
+            )
+
         # 4. Run peak shaving evaluation
         now = datetime.now(timezone.utc)
         metrics, actions = self.engine.evaluate(
             now=now,
             grid_power_kw=grid_power_kw,
             external_hourly_energy_kwh=hourly_energy_kwh,
+            circuit_power_kw=circuit_power_kw,
         )
 
         # 5. Dispatch generated actions
@@ -357,6 +465,10 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
             options[CONF_DEVICES] = devices
             self.hass.config_entries.async_update_entry(self.entry, options=options)
             self.update_config()
+            # Persist updated device list
+            await self._storage.async_save(
+                devices, {CONF_CIRCUITS: self._get_circuit_configs()}
+            )
             await self.async_refresh()
 
     async def async_remove_device_by_id(self, device_id: str) -> None:
@@ -366,4 +478,8 @@ class PeakShaveCoordinator(DataUpdateCoordinator[EngineMetrics]):
         options[CONF_DEVICES] = devices
         self.hass.config_entries.async_update_entry(self.entry, options=options)
         self.update_config()
+        # Persist updated (smaller) device list
+        await self._storage.async_save(
+            devices, {CONF_CIRCUITS: self._get_circuit_configs()}
+        )
         await self.async_refresh()

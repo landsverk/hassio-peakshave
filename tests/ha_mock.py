@@ -110,6 +110,10 @@ for mod in [
     "homeassistant.const",
     "homeassistant.core",
     "homeassistant.data_entry_flow",
+    "homeassistant.helpers.entity",
+    "homeassistant.helpers.entity_platform",
+    "homeassistant.helpers.event",
+    "homeassistant.helpers.update_coordinator",
     "voluptuous",
 ]:
     if mod not in sys.modules:

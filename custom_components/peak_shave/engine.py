@@ -17,6 +17,7 @@ from .const import (
     STATUS_WARNING,
 )
 from .devices import BaseDevice, ShedAction
+from .circuits import VirtualCircuit
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,6 +87,7 @@ class PeakShavingEngine:
 
         # Controllable devices list
         self.devices: List[BaseDevice] = []
+        self.circuits: List[VirtualCircuit] = []
 
         # Internal energy integrator state
         self._last_hour: Optional[int] = None
@@ -121,6 +123,14 @@ class PeakShavingEngine:
     def get_devices(self) -> List[BaseDevice]:
         """Return registered devices."""
         return list(self.devices)
+
+    def set_circuits(self, circuits: List[VirtualCircuit]) -> None:
+        """Replace configured virtual breakers."""
+        self.circuits = list(circuits)
+
+    def get_circuits(self) -> List[VirtualCircuit]:
+        """Return configured virtual breakers."""
+        return list(self.circuits)
 
     def _check_hour_rollover(self, now: datetime) -> bool:
         """Detect new clock hour boundary and reset hourly accumulators."""
@@ -160,6 +170,7 @@ class PeakShavingEngine:
         now: datetime,
         grid_power_kw: float,
         external_hourly_energy_kwh: Optional[float] = None,
+        circuit_power_kw: Optional[Dict[str, float]] = None,
     ) -> Tuple[EngineMetrics, List[ShedAction]]:
         """
         Main evaluation cycle.
@@ -169,6 +180,27 @@ class PeakShavingEngine:
         """
         actions: List[ShedAction] = []
         is_rollover = self._check_hour_rollover(now)
+
+        # A physical breaker is a hard constraint and must be protected before
+        # the tariff optimizer chooses loads for the whole house.
+        if self.enabled:
+            device_by_id = {device.device_id: device for device in self.devices}
+            for circuit in self.circuits:
+                if circuit_power_kw and circuit.circuit_id in circuit_power_kw:
+                    circuit.update_power(circuit_power_kw[circuit.circuit_id])
+                excess = circuit.current_power_kw - circuit.limit_kw
+                if excess <= 0:
+                    continue
+                for device_id in circuit.device_ids:
+                    device = device_by_id.get(device_id)
+                    if device is None or not device.can_shed(now):
+                        continue
+                    shed_actions = device.plan_shed(now)
+                    if shed_actions:
+                        actions.extend(shed_actions)
+                        excess -= device.estimated_shed_power_reduction()
+                    if excess <= 0:
+                        break
 
         # 1. Energy consumption so far this hour
         if external_hourly_energy_kwh is not None and external_hourly_energy_kwh >= 0:

@@ -58,6 +58,16 @@ $$P_{\text{monthly\_max}} = \frac{P_{\text{day1\_max\_hour}} + P_{\text{day2\_ma
   - **Power Plugs / Relays (`switch.*`):**
     - Controls water heaters, floor heating, or heavy plug loads.
     - Priority-based shedding with toggle cooldown timers.
+- **Virtual Breakers / Circuits:**
+  - Create a circuit with its breaker rating in amps, voltage, and phase count.
+  - Assign one or more sensors to measure the circuit load. Sensor units are
+    interpreted automatically (`A`, `W`, or `kW`), with an optional per-circuit
+    override when a sensor reports an incorrect or ambiguous unit.
+  - Assign controllable Peak Shaving devices to the circuit. If the measured load
+    exceeds the breaker limit, those loads are shed in priority order before the
+    tariff-wide optimizer acts.
+  - Circuit power and breaker headroom are exposed as sensors for dashboards and
+    automations.
 - **Strict Anti-Hunting (Hysteresis):**
   - Prevents rapid on/off oscillations. A device is only restored when spare grid headroom exceeds the device's rated draw plus a safety hysteresis margin.
 - **Staggered Restoration:**
@@ -134,6 +144,15 @@ $$P_{\text{headroom}} \ge P_{\text{device}} + P_{\text{hysteresis}}$$
      - Choose Action: **Temperatursenkning (Setback)** (recommended) or **Turn Off**.
      - Set **Min Temperature Floor** (e.g. 18°C) so heating is never sacrificed.
      - Set **Priority** (1–10).
+
+### Step 3: Adding Virtual Breakers / Circuits
+1. Open the integration's **Configure** screen and choose **Add virtual breaker / circuit**.
+2. Enter the breaker rating (for example **16 A**), supply voltage (normally **230 V**),
+     and number of phases.
+3. Select the power sensors that measure loads on that circuit.
+4. Select the controllable devices that may be shed when the circuit approaches its
+     breaker rating. The integration keeps each device's safety floor, minimum SoC, and
+     cooldown rules.
    - **Add EV Charger:**
      - Select current limit entity (e.g. `number.easee_charger_circuit_limit`).
      - Select pause switch (e.g. `switch.easee_charger_is_enabled`).
@@ -170,6 +189,10 @@ $$P_{\text{headroom}} \ge P_{\text{device}} + P_{\text{hysteresis}}$$
 ## 🖥️ Lovelace Dashboard
 
 A ready-to-use Lovelace dashboard configuration is included in [`lovelace_card.yaml`](lovelace_card.yaml).
+For installations using virtual breakers, [`lovelace_circuits_card.yaml`](lovelace_circuits_card.yaml)
+provides a separate dynamically discovered circuit overview with load percentages and
+green/yellow/red breaker warnings. It requires the HACS `auto-entities` and `button-card`
+custom cards.
 
 Simply paste the YAML into any dashboard view as a **Manual Card** for an instant real-time control center:
 

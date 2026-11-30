@@ -5,7 +5,7 @@ from typing import Final
 
 DOMAIN: Final = "peak_shave"
 NAME: Final = "Peak Shaving (Nettleie)"
-VERSION: Final = "0.5.0"
+VERSION: Final = "0.6.0"
 
 # Configuration Keys - General
 CONF_GRID_POWER_SENSOR: Final = "grid_power_sensor"
@@ -14,6 +14,18 @@ CONF_TARIFF_PRESET: Final = "tariff_preset"
 CONF_TARGET_LIMIT: Final = "target_limit"
 CONF_SAFETY_MARGIN: Final = "safety_margin"
 CONF_DEVICES: Final = "devices"
+CONF_CIRCUITS: Final = "circuits"
+CONF_CIRCUIT_ID: Final = "id"
+CONF_CIRCUIT_NAME: Final = "name"
+CONF_CIRCUIT_AMPS: Final = "breaker_amps"
+CONF_CIRCUIT_VOLTAGE: Final = "voltage"
+CONF_CIRCUIT_PHASES: Final = "phases"
+CONF_CIRCUIT_SENSORS: Final = "sensors"
+CONF_CIRCUIT_DEVICES: Final = "device_ids"
+CONF_CIRCUIT_SENSOR_MODE: Final = "sensor_mode"
+SENSOR_MODE_AUTO: Final = "auto"
+SENSOR_MODE_CURRENT: Final = "current"
+SENSOR_MODE_POWER: Final = "power"
 CONF_ENABLED: Final = "enabled"
 CONF_EVALUATION_INTERVAL: Final = "evaluation_interval"
 CONF_PERSISTENCE_SECONDS: Final = "persistence_seconds"
@@ -93,6 +105,8 @@ DEFAULT_EVALUATION_INTERVAL: Final = 5  # seconds
 DEFAULT_PERSISTENCE_SECONDS: Final = 15  # seconds
 DEFAULT_HYSTERESIS_POWER: Final = 0.2  # kW
 DEFAULT_MIN_COOLDOWN_SECONDS: Final = 180  # 3 minutes
+DEFAULT_CIRCUIT_VOLTAGE: Final = 230
+DEFAULT_CIRCUIT_PHASES: Final = 1
 
 # Default per device
 DEFAULT_CLIMATE_MIN_TEMP: Final = 18.0  # °C
